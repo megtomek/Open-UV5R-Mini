@@ -170,9 +170,14 @@ static int      s_last_t;
 static uint8_t  s_exp, s_nb;
 static int      s_bad;
 static uint16_t s_g[4];
-static uint8_t  s_mask, s_clean;        /* blocks of this group heard, and heard with no bit corrected */
+static uint8_t  s_mask, s_clean;        /* blocks of this group heard, and heard with no bit corrected (bits 0-3);
+                                         * bits 4-7: with one bit corrected (personal build, 2026-12-19) */
 static uint16_t s_pi_cand, s_ps_cand[4];
-static uint8_t  s_rt_ab;
+static uint8_t  s_pty_cand, s_pty_runs;   /* the programme type heard, and how many groups running (personal build) */
+static uint8_t  s_flag_cand, s_flag_runs[3];   /* TP, TA, MS as heard (a bit each), and how many groups running */
+static uint8_t  s_ps_twice;             /* the name's pairs heard the same twice running, a bit each (personal build) */
+static uint8_t  s_rt_ab;                /* bit 0: the radio text's A/B flag; bit 1: the other value seen once;
+                                         * bits 4-7: the station name's pairs heard in this round (personal build) */
 static bool     s_changed;
 
 static uint16_t syndrome(uint32_t w)
@@ -269,6 +274,27 @@ static void ct(uint16_t b, uint16_t c, uint16_t d)
 	s_changed = true;
 }
 
+/* blocks of this group that came clean or with one bit put right: a 2-bit burst correction of a weak block is
+ * sometimes a wrong guess, and a wrong B puts text in the wrong place, so the texts want these (bit per slot) */
+static unsigned sure(void)
+{
+	return (s_clean | s_clean >> 4) & 15u;
+}
+
+/* A flag of block B (TP, TA, MS): shown only once a sure B gives the same three times running, as the type (personal
+ * build: on a weak station the RDS page's tags went between TP and MUSIC) */
+static void flag_seen(unsigned i, bool v, bool *shown)
+{
+	if ((bool)((s_flag_cand >> i) & 1u) != v) {
+		s_flag_cand ^= (uint8_t)(1u << i);
+		s_flag_runs[i] = 0;
+	}
+	if (s_flag_runs[i] < 3u && ++s_flag_runs[i] == 3u && *shown != v) {
+		*shown = v;
+		s_changed = true;
+	}
+}
+
 static void group_done(void)
 {
 	uint16_t b = s_g[1];
@@ -278,8 +304,20 @@ static void group_done(void)
 		return;
 	s_info.groups++;
 	s_info.group_seen |= (uint16_t)(1u << type);
-	s_info.pty = (uint8_t)((b >> 5) & 31u);
-	s_info.tp = (b >> 10) & 1u;
+	if (sure() & 2u) {                   /* PTY: from a sure B, the same three times running (a weak signal's wrong
+	                                      * correction showed WEATHER, NEWS, OLDIES in turn: personal build) */
+		uint8_t pty = (uint8_t)((b >> 5) & 31u);
+		if (pty != s_pty_cand) {
+			s_pty_cand = pty;
+			s_pty_runs = 0;
+		}
+		if (s_pty_runs < 3u && ++s_pty_runs == 3u && s_info.pty != pty) {
+			s_info.pty = pty;
+			s_changed = true;
+		}
+	}
+	if (sure() & 2u)
+		flag_seen(0, (b >> 10) & 1u, &s_info.tp);
 	if (s_mask & 1u) {                   /* PI: the same twice before it is shown */
 		if (s_g[0] == s_pi_cand && s_info.pi != s_g[0]) {
 			s_info.pi = s_g[0];
@@ -289,19 +327,37 @@ static void group_done(void)
 	}
 	if (type == 0u) {                    /* 0A/0B: flags, two characters of the station name, two AFs (0A) */
 		unsigned seg = b & 3u;
-		s_info.ta = (b >> 4) & 1u;
-		s_info.ms = (b >> 3) & 1u;
-		if (b & 4u)                      /* DI: one bit a segment, segment 0 is the most significant */
-			s_info.di |= (uint8_t)(8u >> seg);
-		else
-			s_info.di &= (uint8_t)~(8u >> seg);
-		if (s_mask & 8u) {
-			/* shown when the pair is heard twice the same, or once with blocks B and D needing no correction */
-			if (s_ps_cand[seg] == s_g[3] || (s_clean & 10u) == 10u) {
-				set_char(s_info.ps, 2u * seg, (uint8_t)(s_g[3] >> 8));
-				set_char(s_info.ps, 2u * seg + 1u, (uint8_t)s_g[3]);
-			}
+		if (sure() & 2u) {               /* the flags only from a sure B */
+			flag_seen(1, (b >> 4) & 1u, &s_info.ta);
+			flag_seen(2, (b >> 3) & 1u, &s_info.ms);
+			if (b & 4u)                  /* DI: one bit a segment, segment 0 is the most significant */
+				s_info.di |= (uint8_t)(8u >> seg);
+			else
+				s_info.di &= (uint8_t)~(8u >> seg);
+		}
+		if ((sure() & 10u) == 10u) {
+			/* the whole name at once, from the four pairs of one round (personal build, 2026-12-19): many stations
+			 * send the song a word at a time in the name ("scrolling PS"), and pairs shown as they came mixed two
+			 * words ("HNN  OFM"). A round is pairs 0, 1, 2 and 3 in order; one missing starts it again.
+			 * A name that stays (a weak station's) also comes from pairs each heard the same twice running, once all
+			 * four are. */
+			unsigned got = s_rt_ab >> 4;
+			if (s_ps_cand[seg] == s_g[3])
+				s_ps_twice |= (uint8_t)(1u << seg);
+			else
+				s_ps_twice = (uint8_t)(s_ps_twice & ~(1u << seg));
 			s_ps_cand[seg] = s_g[3];
+			s_rt_ab &= 0x0Fu;
+			if (seg == 0u || got == (1u << seg) - 1u)
+				s_rt_ab |= (uint8_t)(((seg == 0u ? 0u : got) | 1u << seg) << 4);
+			if ((s_rt_ab & 0xF0u) == 0xF0u || (s_ps_twice == 15u && seg == 3u)) {
+				for (unsigned k = 0; k < 4u; k++) {
+					set_char(s_info.ps, 2u * k, (uint8_t)(s_ps_cand[k] >> 8));
+					set_char(s_info.ps, 2u * k + 1u, (uint8_t)s_ps_cand[k]);
+				}
+				s_rt_ab &= 0x0Fu;
+				s_ps_twice = 0;
+			}
 		}
 		if (ver == 0u && (s_clean & 4u))
 			for (unsigned k = 0; k < 2u; k++) {
@@ -316,7 +372,7 @@ static void group_done(void)
 		}
 	} else if (type == 4u && ver == 0u && (s_clean & 14u) == 14u) {   /* 4A: clock time, only from clean blocks */
 		ct(s_g[1], s_g[2], s_g[3]);
-	} else if (type == 10u && ver == 0u && (s_mask & 12u) == 12u) {  /* 10A: programme type name */
+	} else if (type == 10u && ver == 0u && (sure() & 14u) == 14u) {  /* 10A: programme type name, from sure blocks */
 		unsigned seg = b & 1u;
 		set_char(s_info.ptyn, 4u * seg, (uint8_t)(s_g[2] >> 8));
 		set_char(s_info.ptyn, 4u * seg + 1u, (uint8_t)s_g[2]);
@@ -324,18 +380,25 @@ static void group_done(void)
 		set_char(s_info.ptyn, 4u * seg + 3u, (uint8_t)s_g[3]);
 	} else if (type == 2u) {             /* 2A: four characters of radio text, 2B: two */
 		unsigned seg = b & 15u, ab = (b >> 4) & 1u;
-		if (ab != s_rt_ab) {             /* the text A/B flag flipped: new text */
-			s_rt_ab = (uint8_t)ab;
+		if (!(sure() & 2u))              /* B not sure: where the text goes and its A/B are not known */
+			return;
+		if (ab != (s_rt_ab & 1u)) {      /* the text A/B flag flipped: new text, once it is seen twice */
+			if (!(s_rt_ab & 2u)) {
+				s_rt_ab |= 2u;
+				return;
+			}
+			s_rt_ab = (uint8_t)((s_rt_ab & 0xF0u) | ab);
 			for (unsigned i = 0; i < 64u; i++)
 				s_info.rt[i] = ' ';
 			s_changed = true;
-		}
-		if (ver == 0u && (s_mask & 12u) == 12u) {
+		} else
+			s_rt_ab &= (uint8_t)~2u;     /* the same as shown: a flip seen once was noise */
+		if (ver == 0u && (sure() & 12u) == 12u) {
 			set_char(s_info.rt, 4u * seg, (uint8_t)(s_g[2] >> 8));
 			set_char(s_info.rt, 4u * seg + 1u, (uint8_t)s_g[2]);
 			set_char(s_info.rt, 4u * seg + 2u, (uint8_t)(s_g[3] >> 8));
 			set_char(s_info.rt, 4u * seg + 3u, (uint8_t)s_g[3]);
-		} else if (ver == 1u && (s_mask & 8u)) {
+		} else if (ver == 1u && (sure() & 8u)) {
 			set_char(s_info.rt, 2u * seg, (uint8_t)(s_g[3] >> 8));
 			set_char(s_info.rt, 2u * seg + 1u, (uint8_t)s_g[3]);
 		}
@@ -345,6 +408,7 @@ static void group_done(void)
 /* a block for slot s (0 A .. 3 D) */
 static void block(uint32_t w, unsigned slot)
 {
+	uint32_t was = w;
 	bool ok;
 
 	if (slot == 0u)
@@ -356,6 +420,9 @@ static void block(uint32_t w, unsigned slot)
 	else
 		ok = correct(&w, slot == 3u ? 4 : (int)slot);
 	if (ok) {
+		uint32_t x = w ^ was;
+		if (x && !(x & (x - 1u)))        /* one bit put right */
+			s_clean |= (uint8_t)(0x10u << slot);
 		s_info.blocks_ok++;
 		s_g[slot] = (uint16_t)(w >> 10);
 		s_mask |= (uint8_t)(1u << slot);
@@ -480,6 +547,12 @@ void RDS_Reset(uint32_t fs_mpx)
 	s_pi_cand = 0;
 	for (int i = 0; i < 4; i++)
 		s_ps_cand[i] = 0;
+	s_ps_twice = 0;
+	s_pty_cand = 0;
+	s_pty_runs = 0;
+	s_flag_cand = 0;
+	for (int i = 0; i < 3; i++)
+		s_flag_runs[i] = 0;
 	s_rt_ab = 2;
 	s_info = (RdsInfo_t){ 0 };
 	for (int i = 0; i < 8; i++)

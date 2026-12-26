@@ -16,6 +16,7 @@
 #include "ui/helper.h"
 #include "ui/font6x6.h"
 #include "app/apps.h"
+#include "app/fmview.h"
 #include "app/app.h"
 #include "app/keys.h"
 #include "driver/system.h"
@@ -657,7 +658,7 @@ int main(int argc, char **argv)
 			gUiStatus.call_tx = false;
 			UI_StatusRefresh();
 			memcpy(keep, fb, sizeof fb);
-			UI_TitleBar("FM RADIO", "");
+			UI_TitleBar(TR_FM_RADIO, "");
 			UI_TitleRight("MONO", COLOR_WARN);
 			if (memcmp(keep, fb, sizeof fb)) {
 				printf("FAIL: the bar after a call\n");
@@ -681,6 +682,42 @@ int main(int argc, char **argv)
 		UI_FmDraw(&fm, true);
 		snprintf(path, sizeof path, "%s/app_fm_rds.ppm", dir);
 		dump(path);
+
+		/* Experimental FM views: real renderer, same framebuffer, compare incremental against full. */
+		static FmViewCache_t cache;
+		strcpy(fm.bottom, TR_FM_DIAL_HINT);
+		fm_view_draw(&cache, &fm, false, 1011, true);
+		snprintf(path, sizeof path, "%s/app_fm_bars.ppm", dir);
+		dump(path);
+		strcpy(fm.bottom, TR_FM_RDS_HINT);
+		fm_view_draw(&cache, &fm, true, 1011, false);
+		snprintf(path, sizeof path, "%s/app_fm_dial.ppm", dir);
+		dump(path);
+		{
+			static uint16_t keep[LCD_HEIGHT][LCD_WIDTH];
+			const uint16_t freqs[] = {640, 875, 1080};
+			const char *const labels[] = {"64.0", "87.5", "108.0"};
+			for (unsigned i = 0; i < 3; i++) {
+				strcpy(fm.freq, labels[i]);
+				fm.level = i == 0 ? 0 : i == 1 ? 9 : 100;
+				fm.vol = i == 0 ? 0 : 15;
+				fm_view_draw(&cache, &fm, true, freqs[i], false);
+				memcpy(keep, fb, sizeof fb);
+				fm_view_draw(&cache, &fm, true, freqs[i], true);
+				if (memcmp(keep, fb, sizeof fb)) {
+					printf("FAIL: incremental FM dial\n"); return 1;
+				}
+				fm_view_draw(&cache, &fm, false, freqs[i], false);
+				fm.level = i == 0 ? 100 : 0;
+				strcpy(fm.ps, i == 0 ? "12345678" : " ");
+				fm_view_draw(&cache, &fm, false, freqs[i], false);
+				memcpy(keep, fb, sizeof fb);
+				fm_view_draw(&cache, &fm, false, freqs[i], true);
+				if (memcmp(keep, fb, sizeof fb)) {
+					printf("FAIL: incremental FM bars\n"); return 1;
+				}
+			}
+		}
 
 		/* the RDS page (A/B), as the FM app fills it */
 		static UiRds_t rp;

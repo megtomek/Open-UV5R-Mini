@@ -1098,3 +1098,9 @@ NRF radio with an ESP32 test speaker and, in earlier builds, a Windows PC. A per
 
 - [x] NRFB V0.05 HW1.7: SEEK stops on stations (the pull request's author, an earlier build of the same fix, 2026-12-25).
 - [ ] NRF: SEEK stops on stations; = stops it, EXIT leaves, it wraps from 108 to 64 MHz, tuning by hand is as before.
+
+## Experimental FM views
+- [ ] A/B cycles signal bars, tuning scale, RDS (and diagnostics in debug builds); EXIT returns from a view before leaving.
+- [ ] Tune within 64–108 MHz, seek and enter frequencies; the scale follows without flicker.
+- [ ] Confirm RDS PS, RT, PTY and flags on weak and strong stations; audio continues on all views.
+- [ ] Polish labels and volume digits fit; verify all views after call interruption and restart.

@@ -35,6 +35,7 @@
 #include "driver/system.h"
 #include "ui/helper.h"
 #include "ui/theme.h"
+#include "app/fmview.h"
 
 #define FM_SEEK_STEP 100u                /* kHz */
 #if APP_FMTX_ENABLE
@@ -63,8 +64,11 @@ static bool     s_ok, s_started;
 static uint32_t s_mode;
 static uint8_t  s_rt_len, s_rt_off;      /* RDS radio text: its length, where the scrolling window starts */
 static uint16_t s_rt_ms;
-static bool     s_rds_view;              /* A/B: all of RDS instead of the FM screen */
-static UiRds_t  s_r;
+static uint8_t  s_view;                  /* A/B cycles bars, dial, RDS and (debug) diagnostics */
+static uint8_t  s_drawn_view = 255;
+/* These screens never coexist and each is redrawn fully on entry. */
+static union { UiRds_t rds; FmViewCache_t fm; } s_screen;
+#define s_r s_screen.rds
 
 static void draw(bool full);
 
@@ -112,7 +116,7 @@ static void say(const char *t, bool warn)
 
 static void hint(void)
 {
-	copy(s_f.bottom, s_seek ? TR_SEARCHING : TR_SEEK_A_B_RDS_F_UP, sizeof s_f.bottom);
+	copy(s_f.bottom, s_seek ? TR_SEARCHING : s_view == VIEW_BARS ? TR_FM_DIAL_HINT : s_view == VIEW_DIAL ? TR_FM_RDS_HINT : TR_FM_BARS_HINT, sizeof s_f.bottom);
 	s_f.bottom_warn = false;
 }
 
@@ -284,10 +288,15 @@ static void rds_page(bool full)
 
 static void draw(bool full)
 {
-	if (s_rds_view)
+	uint8_t view = s_ok && (s_mode & FMRX_RX) && !APP_FMTX_ON() ? s_view : VIEW_DIAG;
+	full = full || view != s_drawn_view;
+	s_drawn_view = view;
+	if (view == VIEW_RDS)
 		rds_page(full);
-	else
+	else if (view == VIEW_DIAG)
 		UI_FmDraw(&s_f, full);
+	else
+		fm_view_draw(&s_screen.fm, &s_f, view == VIEW_DIAL, (uint16_t)(s_khz / 100u), full);
 }
 
 static void tune(uint32_t khz)
@@ -435,7 +444,7 @@ static void tx_on(bool on)
 		FMRX_Close();
 		s_ok = false;
 		s_seek = false;
-		s_rds_view = false;
+		s_view = VIEW_BARS;
 		s_tx_s = s_tx_ms = 0;
 		s_mo_ch = s_mo_el = 0;
 		s_mo_ms = 0;
@@ -483,7 +492,7 @@ static void enter(void)
 	s_f = (UiFm_t){ 0 };
 	s_f.vol = s_vol;
 	s_ok = s_started = false;
-	s_rds_view = false;
+	s_view = VIEW_BARS;
 	freq_text();
 	last_try();
 	copy(s_f.bottom, TR_STARTING, sizeof s_f.bottom);
@@ -549,13 +558,16 @@ static AppsResult_t key(KEY_Code_t k)
 		}
 	}
 #endif
-	if (k == KEY_ACT_AB && (s_mode & FMRX_RX)) {   /* all of RDS, or the FM screen */
-		s_rds_view = !s_rds_view;
+	if (k == KEY_ACT_AB && s_ok && (s_mode & FMRX_RX) && !s_typed) {
+		unsigned count = s_f.diag[0][0] ? 4u : 3u;
+		s_view = (uint8_t)((s_view + 1u) % count);
+		if (!s_msg_ms) hint();
 		draw(true);
 		return APPS_STAY;
 	}
-	if (k == KEY_ACT_EXIT && s_rds_view) {   /* from the RDS page back to the FM screen */
-		s_rds_view = false;
+	if (k == KEY_ACT_EXIT && s_view != VIEW_BARS && !s_typed) {
+		s_view = VIEW_BARS;
+		if (!s_msg_ms) hint();
 		draw(true);
 		return APPS_STAY;
 	}
@@ -688,5 +700,5 @@ static AppsResult_t tick(bool full)
 	return APPS_STAY;
 }
 
-const AppDef_t APP_FM = { "FM RADIO", enter, key, tick, leave, false, false, TR_UP_DN_TUNE_0_9_FREQUENCY_SEE APP_FMTX_HELP TR_F_DN_VOLUME_F_UP_VOLUME_A_B, 0 };
+const AppDef_t APP_FM = { "FM RADIO", enter, key, tick, leave, false, false, TR_UP_DN_TUNE_0_9_FREQUENCY_SEE APP_FMTX_HELP TR_FM_VIEW_KEYS, 0 };
 #endif

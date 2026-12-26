@@ -770,6 +770,21 @@
 #ifndef TR_SET_AS_HOME
 #define TR_SET_AS_HOME "SET AS HOME?" /* max 21 */
 #endif
+#ifndef TR_FM_SIGNAL
+#define TR_FM_SIGNAL "SIGNAL" /* max 10 */
+#endif
+#ifndef TR_FM_DIAL_HINT
+#define TR_FM_DIAL_HINT "=SEEK A/B DIAL" /* max 21 */
+#endif
+#ifndef TR_FM_RDS_HINT
+#define TR_FM_RDS_HINT "=SEEK A/B RDS" /* max 21 */
+#endif
+#ifndef TR_FM_BARS_HINT
+#define TR_FM_BARS_HINT "=SEEK A/B BARS" /* max 21 */
+#endif
+#ifndef TR_FM_VIEW_KEYS
+#define TR_FM_VIEW_KEYS "*       VOLUME -\n#       VOLUME +\nA/B     NEXT VIEW\nEXIT    BACK, LEAVE" /* max 21 */
+#endif
 #ifndef TR_FM_RADIO_STATION
 #define TR_FM_RADIO_STATION "FM RADIO STATION" /* max 21 */
 #endif
